@@ -208,6 +208,7 @@ func _process(delta: float) -> void:
 		_portrait.warmth = player.warmth / 100.0
 		_portrait.stamina = player.stamina / 100.0
 		_portrait.hurt = player.hp < MousePlayer.MAX_HP and player._invuln > 0.0
+		_portrait.mood = _mood()
 		_hearts.hp = player.hp
 		_hearts.max_hp = MousePlayer.MAX_HP
 		_map.player = player
@@ -225,6 +226,26 @@ func _process(delta: float) -> void:
 	_center_time -= delta
 	if _center_time <= 0.0:
 		_center_label.modulate.a = move_toward(_center_label.modulate.a, 0.0, delta * 2.0)
+
+
+## 상황에 맞는 표정 고르기 (우선순위 순)
+func _mood() -> String:
+	var now := Time.get_ticks_msec()
+	if player.fainted:
+		return "sleep"
+	if player._invuln > 0.0 and player.hp < MousePlayer.MAX_HP:
+		return "surprised"
+	if now - player.last_eat_ms < 900:
+		return "cheese"
+	if now - player.last_attack_ms < 500:
+		return "angry"
+	if player.warmth < 30.0:
+		return "worried"
+	if player.hp == 1:
+		return "grumpy"
+	if player.stamina < 25.0:
+		return "worried"
+	return "normal"
 
 
 # ---------------------------------------------------------------- helpers
@@ -282,61 +303,53 @@ func _button_pill(parent: Control, key: String, action: String) -> Array:
 
 # ================================================================ widgets
 
-## 실시간 3D 생쥐 얼굴 + 체온 링 + 기력 링
+## 캐릭터 시트의 얼굴 그림 + 체온 링 + 기력 링. 상황에 따라 표정이 바뀐다.
 class PortraitRing extends Control:
+	const FACES := {
+		"normal": preload("res://assets/character/front_face.png"),
+		"happy": preload("res://assets/character/happy.png"),
+		"laugh": preload("res://assets/character/laugh.png"),
+		"surprised": preload("res://assets/character/surprised.png"),
+		"angry": preload("res://assets/character/angry.png"),
+		"worried": preload("res://assets/character/worried.png"),
+		"grumpy": preload("res://assets/character/grumpy.png"),
+		"sleep": preload("res://assets/character/sleep.png"),
+		"cheese": preload("res://assets/character/cheese.png"),
+	}
 	var warmth := 1.0
 	var stamina := 1.0
 	var hurt := false
-	var _vp: SubViewport
+	var mood := "normal"
 	var _tex: TextureRect
-	var _model: MouseModel
+	var _mask: CircleMask
+	var _shown := ""
+	var _pop := 0.0
 
 	func _ready() -> void:
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
-		_vp = SubViewport.new()
-		_vp.size = Vector2i(256, 256)
-		_vp.own_world_3d = true
-		_vp.transparent_bg = true
-		_vp.msaa_3d = Viewport.MSAA_4X
-		add_child(_vp)
-		_model = MouseModel.new()
-		_vp.add_child(_model)
-		var cam := Camera3D.new()
-		cam.fov = 30.0
-		_vp.add_child(cam)
-		cam.position = Vector3(0.0, 0.86, -1.55)
-		cam.look_at(Vector3(0, 0.84, 0), Vector3.UP)
-		var sun := DirectionalLight3D.new()
-		sun.light_color = Color(1.0, 0.92, 0.82)
-		sun.light_energy = 1.3
-		_vp.add_child(sun)
-		sun.look_at_from_position(Vector3(1, 2, -2), Vector3.ZERO, Vector3.UP)
-		var env := Environment.new()
-		env.background_mode = Environment.BG_CLEAR_COLOR
-		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-		env.ambient_light_color = Color(0.95, 0.88, 0.95)
-		env.ambient_light_energy = 0.8
-		var we := WorldEnvironment.new()
-		we.environment = env
-		_vp.add_child(we)
-
+		# 동그란 창 안에만 얼굴이 보이도록 원형 마스크 안에 얼굴 그림을 넣는다
+		_mask = CircleMask.new()
+		_mask.clip_children = CanvasItem.CLIP_CHILDREN_ONLY
+		_mask.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		add_child(_mask)
 		_tex = TextureRect.new()
-		_tex.texture = _vp.get_texture()
 		_tex.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		_tex.stretch_mode = TextureRect.STRETCH_SCALE
+		_tex.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 		_tex.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		var sh := Shader.new()
-		sh.code = "shader_type canvas_item;\nvoid fragment(){ vec4 c = texture(TEXTURE, UV); float r = length(UV - vec2(0.5)); c.a *= smoothstep(0.5, 0.485, r); COLOR = c; }"
-		var sm := ShaderMaterial.new()
-		sm.shader = sh
-		_tex.material = sm
-		add_child(_tex)
+		_mask.add_child(_tex)
 
-	func _process(_delta: float) -> void:
+	func _process(delta: float) -> void:
+		if mood != _shown:
+			_shown = mood
+			_tex.texture = FACES.get(mood, FACES["normal"])
+			_pop = 1.0
+		_pop = move_toward(_pop, 0.0, delta * 5.0)
 		var inset := 12.0
-		_tex.position = Vector2(inset, inset)
-		_tex.size = size - Vector2(inset, inset) * 2.0
-		_model.shivering = warmth < 0.3
+		_mask.position = Vector2(inset, inset)
+		_mask.size = size - Vector2(inset, inset) * 2.0
+		var k := 1.0 + 0.08 * _pop
+		_tex.size = _mask.size * 1.05 * k
+		_tex.position = (_mask.size - _tex.size) * 0.5 + Vector2(0, 4)
 		queue_redraw()
 
 	func _draw() -> void:
@@ -344,18 +357,18 @@ class PortraitRing extends Control:
 		var r := size.x * 0.5
 		draw_circle(c + Vector2(0, 3), r, Color(0.2, 0.1, 0.2, 0.25))
 		draw_circle(c, r, Color(0.96, 0.88, 0.8))
-		draw_circle(c, r - 12.0, Color(1.0, 0.86, 0.72) if not hurt else Color(1.0, 0.55, 0.5))
-		# 체온 링: 따뜻하면 주황, 차가우면 파랑
+		draw_circle(c, r - 12.0, Color(0.98, 0.9, 0.86) if not hurt else Color(1.0, 0.62, 0.58))
 		var warm_c := Color(0.35, 0.65, 1.0).lerp(Color(1.0, 0.55, 0.2), warmth)
 		draw_arc(c, r - 6.0, 0, TAU, 64, Color(0.45, 0.38, 0.5, 0.45), 8.0, true)
 		draw_arc(c, r - 6.0, -PI / 2, -PI / 2 + TAU * warmth, 64, warm_c, 8.0, true)
-		# 기력 링 (줄었을 때만)
 		if stamina < 0.995:
 			draw_arc(c, r + 7.0, -PI / 2, -PI / 2 + TAU * stamina, 64, Color(0.55, 0.9, 0.45, 0.95), 5.0, true)
-		# 작은 온도계 표시
-		var tp := c + Vector2(r * 0.72, r * 0.72)
-		draw_circle(tp, 15, Color(0.98, 0.96, 1.0))
-		draw_circle(tp, 11, warm_c)
+
+
+## 원형 마스크 (자식은 이 원 안에만 그려진다)
+class CircleMask extends Control:
+	func _draw() -> void:
+		draw_circle(size * 0.5, size.x * 0.5, Color.WHITE)
 
 
 ## 하트 (가득/빈)

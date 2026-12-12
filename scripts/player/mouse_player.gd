@@ -18,7 +18,7 @@ const STEP_HEIGHT := 0.32   # 이 높이 이하의 턱은 걸어서 올라간다
 signal hp_changed(hp: int)
 
 var camera_rig: CameraRig
-var model: MouseModel
+var model: MouseSprite
 var controls_enabled := false
 
 var hp := MAX_HP
@@ -39,6 +39,9 @@ var _jump_buffer := 0.0
 var _attack_cd := 0.0
 var _invuln := 0.0
 var _busy := false
+var last_attack_ms := -100000
+var last_eat_ms := -100000
+var fainted := false
 var _shape: CollisionShape3D
 var _ghost_frames := 0
 
@@ -54,7 +57,7 @@ func _ready() -> void:
 	add_child(shape)
 	_shape = shape
 
-	model = MouseModel.new()
+	model = MouseSprite.new()
 	add_child(model)
 
 	floor_snap_length = 0.25
@@ -123,8 +126,8 @@ func _physics_process(delta: float) -> void:
 	if not pushing and dir.length() > 0.1 and is_on_floor() and is_on_wall():
 		_try_step(dir.normalized())
 
-	if dir.length() > 0.1:
-		model.rotation.y = lerp_angle(model.rotation.y, atan2(-dir.x, -dir.z), 12.0 * delta)
+	# 카메라가 항상 등 뒤에 고정: 생쥐는 늘 카메라 정면을 바라본다 (A/D 는 옆걸음)
+	model.rotation.y = yaw
 
 	# 체온
 	var rate := -cold_rate
@@ -176,6 +179,7 @@ func _try_step(d: Vector3) -> void:
 
 func _attack() -> void:
 	_attack_cd = ATTACK_COOLDOWN
+	last_attack_ms = Time.get_ticks_msec()
 	model.spin()
 	var here := global_position
 	for n in get_tree().get_nodes_in_group("hittable"):
@@ -214,6 +218,7 @@ func _fall() -> void:
 
 func _knocked_out() -> void:
 	_busy = true
+	fainted = true
 	get_tree().call_group("hud", "show_center", "기절했다…", 1.6)
 	await get_tree().create_timer(1.6).timeout
 	hp = MAX_HP
@@ -222,10 +227,12 @@ func _knocked_out() -> void:
 	respawn()
 	get_tree().call_group("hud", "show_hint", "다시 도전! 마지막 체크포인트에서 시작한다.")
 	_busy = false
+	fainted = false
 	_invuln = 1.0
 
 
 func eat(warm: float, count := 1) -> void:
+	last_eat_ms = Time.get_ticks_msec()
 	warmth = minf(100.0, warmth + warm)
 	stamina = 100.0
 	cheese += count
