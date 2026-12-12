@@ -1,28 +1,46 @@
 extends CharacterBody3D
 class_name MousePlayer
-## 플레이어 생쥐: 이동, 달리기, 점프, 물건 밀기, 체온/기력 관리.
+## 플레이어 생쥐: 이동·달리기·점프·밀기·꼬리 치기 공격, 하트/체온/기력/치즈.
 
-const WALK_SPEED := 3.2
-const RUN_SPEED := 5.6
+const WALK_SPEED := 3.4
+const RUN_SPEED := 6.0
 const JUMP_VELOCITY := 5.4   # 최대 점프 높이 ≈ 0.97
 const GRAVITY := 15.0
 const PUSH_FORCE := 26.0
 const COYOTE_TIME := 0.12
 const JUMP_BUFFER := 0.15
+const ATTACK_RANGE := 1.25
+const ATTACK_COOLDOWN := 0.45
+const MAX_HP := 3
+const FALL_Y := -2.5
+const STEP_HEIGHT := 0.32   # 이 높이 이하의 턱은 걸어서 올라간다
+
+signal hp_changed(hp: int)
 
 var camera_rig: CameraRig
 var model: MouseModel
 var controls_enabled := false
 
-var warmth := 100.0    # 체온 (0이 되면 기절)
-var stamina := 100.0   # 기력 (달리기에 사용)
-var cold_rate := 0.5   # 층마다 초당 떨어지는 체온
+var hp := MAX_HP
+var warmth := 100.0    # 체온: 0이 되면 하트 1개를 잃는다
+var stamina := 100.0   # 기력: 달리기
+var cheese := 0        # 모은 치즈 수
+var cold_rate := 0.5
 var checkpoint := Vector3.ZERO
-var temp_zones: Array[TempZone] = []
 
+var temp_zones: Array[TempZone] = []
+var wind_zones: Array[WindZone] = []
+var sticky_count := 0
+
+var _move_vel := Vector3.ZERO
+var _knock := Vector3.ZERO
 var _coyote := 0.0
 var _jump_buffer := 0.0
-var _fainted := false
+var _attack_cd := 0.0
+var _invuln := 0.0
+var _busy := false
+var _shape: CollisionShape3D
+var _ghost_frames := 0
 
 
 func _ready() -> void:
@@ -34,34 +52,52 @@ func _ready() -> void:
 	shape.shape = cap
 	shape.position.y = 0.45
 	add_child(shape)
+	_shape = shape
 
 	model = MouseModel.new()
 	add_child(model)
 
-	floor_snap_length = 0.2
+	floor_snap_length = 0.25
 	floor_max_angle = deg_to_rad(50.0)
 
 
 func _physics_process(delta: float) -> void:
-	var active := controls_enabled and not _fainted
+	if _ghost_frames > 0:
+		_ghost_frames -= 1
+		if _ghost_frames == 0:
+			_shape.disabled = false
+		return
+	var active := controls_enabled and not _busy
 	var input := Vector2.ZERO
 	if active:
 		input = Input.get_vector("move_left", "move_right", "move_forward", "move_back")
 	var yaw := camera_rig.yaw if camera_rig else 0.0
 	var dir := Vector3(input.x, 0.0, input.y).rotated(Vector3.UP, yaw)
 
-	# 달리기 + 기력
-	var running := active and Input.is_action_pressed("run") and stamina > 1.0 and dir.length() > 0.1
+	var sticky := sticky_count > 0
+	var running := active and Input.is_action_pressed("run") and stamina > 1.0 and dir.length() > 0.1 and not sticky
 	if running:
-		stamina = maxf(0.0, stamina - 24.0 * delta)
+		stamina = maxf(0.0, stamina - 22.0 * delta)
 	else:
 		stamina = minf(100.0, stamina + 16.0 * delta)
-	var target := dir * (RUN_SPEED if running else WALK_SPEED)
-	var accel := 20.0 if is_on_floor() else 8.0
-	velocity.x = move_toward(velocity.x, target.x, accel * delta)
-	velocity.z = move_toward(velocity.z, target.z, accel * delta)
+	var speed := RUN_SPEED if running else WALK_SPEED
+	if sticky:
+		speed *= 0.4
+	var target := dir * speed
+	var accel := 22.0 if is_on_floor() else 9.0
+	_move_vel.x = move_toward(_move_vel.x, target.x, accel * delta)
+	_move_vel.z = move_toward(_move_vel.z, target.z, accel * delta)
 
-	# 점프 (코요테 타임 + 입력 버퍼)
+	# 바람
+	var wind := Vector3.ZERO
+	for w in wind_zones:
+		if is_instance_valid(w) and w.active:
+			wind += w.push
+	_knock = _knock.move_toward(Vector3.ZERO, 14.0 * delta)
+	velocity.x = _move_vel.x + wind.x + _knock.x
+	velocity.z = _move_vel.z + wind.z + _knock.z
+
+	# 점프
 	if is_on_floor():
 		_coyote = COYOTE_TIME
 	else:
@@ -72,15 +108,21 @@ func _physics_process(delta: float) -> void:
 	else:
 		_jump_buffer -= delta
 	if _jump_buffer > 0.0 and _coyote > 0.0:
-		velocity.y = JUMP_VELOCITY
+		velocity.y = JUMP_VELOCITY * (0.7 if sticky else 1.0)
 		_jump_buffer = 0.0
 		_coyote = 0.0
 		model.on_jump()
 
+	# 공격
+	_attack_cd -= delta
+	if active and Input.is_action_just_pressed("attack") and _attack_cd <= 0.0:
+		_attack()
+
 	move_and_slide()
 	var pushing := _push_bodies(delta)
+	if not pushing and dir.length() > 0.1 and is_on_floor() and is_on_wall():
+		_try_step(dir.normalized())
 
-	# 바라보는 방향
 	if dir.length() > 0.1:
 		model.rotation.y = lerp_angle(model.rotation.y, atan2(-dir.x, -dir.z), 12.0 * delta)
 
@@ -90,13 +132,18 @@ func _physics_process(delta: float) -> void:
 		if is_instance_valid(z):
 			rate += z.rate
 	warmth = clampf(warmth + rate * delta, 0.0, 100.0)
-	if warmth <= 0.0 and not _fainted:
-		_faint()
+	if warmth <= 0.0 and not _busy:
+		warmth = 55.0
+		get_tree().call_group("hud", "show_hint", "너무 추워! 하트를 하나 잃었다. 따뜻한 빛을 찾자.")
+		damage(1, Vector3.ZERO)
 
-	if global_position.y < -12.0:
-		respawn("앗, 떨어졌다!")
+	# 낙하
+	if global_position.y < FALL_Y and not _busy:
+		_fall()
 
-	model.speed_ratio = Vector2(velocity.x, velocity.z).length() / RUN_SPEED
+	_invuln -= delta
+	model.visible = _invuln <= 0.0 or fmod(_invuln, 0.16) > 0.08
+	model.speed_ratio = Vector2(_move_vel.x, _move_vel.z).length() / RUN_SPEED
 	model.grounded = is_on_floor()
 	model.shivering = warmth < 30.0
 	model.pushing = pushing
@@ -110,45 +157,120 @@ func _push_bodies(delta: float) -> bool:
 		if body is RigidBody3D and (body as Node).is_in_group("pushable"):
 			var n := c.get_normal()
 			if absf(n.y) > 0.5:
-				continue  # 위에 올라탄 경우는 밀지 않는다
-			var dir := -Vector3(n.x, 0.0, n.z).normalized()
-			(body as RigidBody3D).apply_central_impulse(dir * PUSH_FORCE * delta)
+				continue
+			var d := -Vector3(n.x, 0.0, n.z).normalized()
+			(body as RigidBody3D).apply_central_impulse(d * PUSH_FORCE * delta)
 			pushed = true
 	return pushed
 
 
-func eat(amount: float) -> void:
-	warmth = minf(100.0, warmth + amount)
+func _try_step(d: Vector3) -> void:
+	var up := Vector3.UP * STEP_HEIGHT
+	if test_move(global_transform, up):
+		return
+	var raised := global_transform.translated(up)
+	if test_move(raised, d * 0.25):
+		return
+	global_position += up + d * 0.12
+
+
+func _attack() -> void:
+	_attack_cd = ATTACK_COOLDOWN
+	model.spin()
+	var here := global_position
+	for n in get_tree().get_nodes_in_group("hittable"):
+		var t := n as Node3D
+		if t == null or not t.is_inside_tree():
+			continue
+		var p := t.global_position
+		var reach := ATTACK_RANGE + (t.get_meta("hit_radius", 0.0) as float)
+		if Vector2(p.x - here.x, p.z - here.z).length() <= reach and absf(p.y - here.y) < 1.4:
+			t.call("take_hit", here)
+
+
+func damage(amount: int, from_dir: Vector3) -> void:
+	if _invuln > 0.0 or _busy:
+		return
+	hp = maxi(0, hp - amount)
+	hp_changed.emit(hp)
+	_invuln = 1.3
+	if from_dir.length() > 0.01:
+		_knock = Vector3(from_dir.x, 0, from_dir.z).normalized() * 7.0
+		velocity.y = 3.5
+	if hp <= 0:
+		_knocked_out()
+
+
+func _fall() -> void:
+	hp = maxi(0, hp - 1)
+	hp_changed.emit(hp)
+	if hp <= 0:
+		_knocked_out()
+	else:
+		get_tree().call_group("hud", "show_hint", "으악, 떨어졌다! 체크포인트로 돌아간다.")
+		respawn()
+		_invuln = 1.0
+
+
+func _knocked_out() -> void:
+	_busy = true
+	get_tree().call_group("hud", "show_center", "기절했다…", 1.6)
+	await get_tree().create_timer(1.6).timeout
+	hp = MAX_HP
+	hp_changed.emit(hp)
+	warmth = maxf(warmth, 70.0)
+	respawn()
+	get_tree().call_group("hud", "show_hint", "다시 도전! 마지막 체크포인트에서 시작한다.")
+	_busy = false
+	_invuln = 1.0
+
+
+func eat(warm: float, count := 1) -> void:
+	warmth = minf(100.0, warmth + warm)
 	stamina = 100.0
+	cheese += count
 
 
-func enter_zone(z: TempZone) -> void:
-	if not temp_zones.has(z):
+func heal(n: int) -> void:
+	hp = mini(MAX_HP, hp + n)
+	hp_changed.emit(hp)
+
+
+func enter_zone(z: Node) -> void:
+	if z is TempZone and not temp_zones.has(z):
 		temp_zones.append(z)
+	elif z is WindZone and not wind_zones.has(z):
+		wind_zones.append(z)
 
 
-func exit_zone(z: TempZone) -> void:
-	temp_zones.erase(z)
+func exit_zone(z: Node) -> void:
+	if z is TempZone:
+		temp_zones.erase(z)
+	elif z is WindZone:
+		wind_zones.erase(z)
+
+
+## 순간이동: 물리 엔진이 이동을 '빠른 충돌'로 보고 주변 물체를 튕겨내지 않도록
+## 두 프레임 동안 충돌을 끈 채로 옮긴다.
+func _teleport(pos: Vector3) -> void:
+	_shape.disabled = true
+	_ghost_frames = 2
+	global_position = pos
 
 
 func place_at(pos: Vector3) -> void:
-	global_position = pos
+	_teleport(pos)
 	checkpoint = pos
 	velocity = Vector3.ZERO
+	_move_vel = Vector3.ZERO
+	_knock = Vector3.ZERO
 	temp_zones.clear()
+	wind_zones.clear()
+	sticky_count = 0
 
 
-func respawn(msg := "") -> void:
-	global_position = checkpoint
+func respawn() -> void:
+	_teleport(checkpoint)
 	velocity = Vector3.ZERO
-	if msg != "":
-		get_tree().call_group("hud", "show_hint", msg)
-
-
-func _faint() -> void:
-	_fainted = true
-	get_tree().call_group("hud", "show_center", "몸이 얼어붙었다…", 1.6)
-	await get_tree().create_timer(1.6).timeout
-	warmth = 70.0
-	respawn("정신을 차렸다. 따뜻한 곳과 치즈를 찾자!")
-	_fainted = false
+	_move_vel = Vector3.ZERO
+	_knock = Vector3.ZERO

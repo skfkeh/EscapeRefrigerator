@@ -1,14 +1,22 @@
 extends CanvasLayer
 class_name Hud
-## 화면 UI: 층 이름, 체온/기력 게이지, 힌트, 가운데 메시지, 페이드, 타이틀 화면.
+## 컨셉 이미지 스타일 UI
+##  왼쪽 위: 생쥐 초상화(실시간 3D) + 체온 링 + 하트
+##  오른쪽 위: 치즈 카운터, 미니맵
+##  오른쪽 아래: 버튼 안내 (A 점프 / B 공격), 아래 가운데: 말풍선 힌트
 
 var player: MousePlayer
+var level: LevelBase
 
+var _portrait: PortraitRing
+var _hearts: HeartRow
 var _floor_label: Label
-var _zone_label: Label
-var _warmth_bar: ProgressBar
-var _warmth_fill: StyleBoxFlat
-var _stamina_bar: ProgressBar
+var _cheese_label: Label
+var _map: MiniMap
+var _btn_jump: Label
+var _btn_attack: Label
+var _key_jump: Label
+var _key_attack: Label
 var _hint_panel: PanelContainer
 var _hint_label: Label
 var _hint_time := 0.0
@@ -16,67 +24,98 @@ var _center_label: Label
 var _center_time := 0.0
 var _fade: ColorRect
 var _title: Control
+var _gamepad := false
+var _last_cheese := -1
+var _cheese_pop := 0.0
 
-const COLD := Color(0.35, 0.65, 1.0)
-const WARM := Color(1.0, 0.6, 0.25)
+const INK := Color(0.2, 0.17, 0.28)
+const PANEL := Color(0.18, 0.15, 0.26, 0.55)
 
 
 func _ready() -> void:
 	add_to_group("hud")
 	layer = 10
 
-	# 왼쪽 위: 층 정보 + 게이지
-	var panel := PanelContainer.new()
-	panel.position = Vector2(20, 20)
-	panel.add_theme_stylebox_override("panel", _box(Color(0.05, 0.1, 0.18, 0.55), 12))
-	add_child(panel)
-	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 6)
-	panel.add_child(v)
-	_floor_label = _label(v, "", 30, Color.WHITE)
-	_zone_label = _label(v, "", 16, Color(0.75, 0.88, 1.0))
-	_warmth_bar = _bar(v, "체온")
-	_warmth_fill = _warmth_bar.get_theme_stylebox("fill") as StyleBoxFlat
-	_stamina_bar = _bar(v, "기력")
-	(_stamina_bar.get_theme_stylebox("fill") as StyleBoxFlat).bg_color = Color(0.55, 0.85, 0.45)
+	# ── 왼쪽 위: 초상화 + 하트
+	_portrait = PortraitRing.new()
+	_portrait.position = Vector2(22, 18)
+	_portrait.size = Vector2(124, 124)
+	add_child(_portrait)
 
-	# 오른쪽 아래: 조작법
-	var help := Label.new()
-	help.text = "WASD 이동 · Shift 달리기 · Space 점프 · 마우스/Q E 카메라 · R 층 다시 시작 · Esc 커서"
-	help.add_theme_font_size_override("font_size", 13)
-	help.add_theme_color_override("font_color", Color(0.1, 0.15, 0.25, 0.75))
-	help.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_RIGHT)
-	help.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	help.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	help.position -= Vector2(16, 10)
-	add_child(help)
+	_hearts = HeartRow.new()
+	_hearts.position = Vector2(158, 34)
+	_hearts.size = Vector2(170, 48)
+	add_child(_hearts)
 
-	# 아래 가운데: 힌트
+	_floor_label = _label(self, "", 20, Color.WHITE)
+	_floor_label.position = Vector2(162, 88)
+	_outline(_floor_label, 6)
+
+	# ── 오른쪽 위: 미니맵 + 치즈 카운터
+	_map = MiniMap.new()
+	_map.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_map.offset_left = -232
+	_map.offset_right = -22
+	_map.offset_top = 22
+	_map.offset_bottom = 182
+	add_child(_map)
+
+	var pill := PanelContainer.new()
+	pill.add_theme_stylebox_override("panel", _box(PANEL, 28, 14, 6))
+	pill.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	pill.offset_right = -250
+	pill.offset_top = 32
+	pill.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	add_child(pill)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	pill.add_child(row)
+	var icon := CheeseIcon.new()
+	icon.custom_minimum_size = Vector2(46, 40)
+	row.add_child(icon)
+	_cheese_label = _label(row, "× 0", 30, Color.WHITE)
+
+	# ── 오른쪽 아래: 버튼 안내
+	var btns := VBoxContainer.new()
+	btns.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	btns.offset_right = -24
+	btns.offset_bottom = -24
+	btns.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	btns.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	btns.add_theme_constant_override("separation", 10)
+	add_child(btns)
+	var j := _button_pill(btns, "A", "점프")
+	_key_jump = j[0]
+	_btn_jump = j[1]
+	var a := _button_pill(btns, "B", "공격")
+	_key_attack = a[0]
+	_btn_attack = a[1]
+
+	# ── 아래 가운데: 힌트 말풍선
 	_hint_panel = PanelContainer.new()
-	_hint_panel.add_theme_stylebox_override("panel", _box(Color(1, 1, 1, 0.88), 14))
+	_hint_panel.add_theme_stylebox_override("panel", _box(Color(1, 0.98, 0.96, 0.93), 22, 22, 12))
 	_hint_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
 	_hint_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	_hint_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	_hint_panel.offset_bottom = -48
+	_hint_panel.offset_bottom = -40
 	_hint_panel.modulate.a = 0.0
+	_hint_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_hint_panel)
-	_hint_label = _label(_hint_panel, "", 20, Color(0.12, 0.16, 0.28))
+	_hint_label = _label(_hint_panel, "", 22, INK)
 
-	# 가운데 메시지
+	# ── 가운데 큰 글씨
 	_center_label = Label.new()
 	_center_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_center_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_center_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_center_label.add_theme_font_size_override("font_size", 46)
+	_center_label.add_theme_font_size_override("font_size", 56)
 	_center_label.add_theme_color_override("font_color", Color.WHITE)
-	_center_label.add_theme_color_override("font_outline_color", Color(0.05, 0.1, 0.2))
-	_center_label.add_theme_constant_override("outline_size", 10)
 	_center_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_outline(_center_label, 14)
 	add_child(_center_label)
 
-	# 페이드
 	_fade = ColorRect.new()
-	_fade.color = Color(0.02, 0.04, 0.08, 0.0)
+	_fade.color = Color(0.08, 0.05, 0.1, 0.0)
 	_fade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_fade.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_fade)
@@ -85,27 +124,37 @@ func _ready() -> void:
 
 
 func _build_title() -> void:
-	_title = ColorRect.new()
-	(_title as ColorRect).color = Color(0.05, 0.12, 0.22, 0.82)
+	_title = Control.new()
 	_title.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(_title)
+	var bg := ColorRect.new()
+	bg.color = Color(0.25, 0.16, 0.3, 0.55)
+	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_title.add_child(bg)
 	var c := CenterContainer.new()
 	c.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_title.add_child(c)
 	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 14)
+	v.add_theme_constant_override("separation", 10)
 	c.add_child(v)
-	var t := _label(v, "냉장고 탈출", 72, Color.WHITE)
+	var t := _label(v, "냉장고 탈출", 104, Color(1.0, 0.92, 0.6))
 	t.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	var s := _label(v, "천장에서 떨어진 작은 생쥐, 10층 냉장실에서 1층 환풍구까지", 22, Color(0.75, 0.88, 1.0))
+	_outline(t, 22, Color(0.45, 0.2, 0.25))
+	var s := _label(v, "천장에서 떨어진 작은 생쥐의 대모험", 28, Color.WHITE)
 	s.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_outline(s, 8)
 	var gap := Control.new()
-	gap.custom_minimum_size = Vector2(0, 20)
+	gap.custom_minimum_size = Vector2(0, 40)
 	v.add_child(gap)
-	var k := _label(v, "클릭 또는 Enter 로 시작", 26, Color(1.0, 0.85, 0.45))
+	var k := _label(v, "클릭 또는 Enter 로 시작", 32, Color(1.0, 0.85, 0.45))
 	k.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	var h := _label(v, "WASD 이동   Shift 달리기   Space 점프   마우스 카메라\n물건에 몸을 대고 걸으면 밀 수 있다 · 체온이 0이 되면 기절한다", 16, Color(0.8, 0.85, 0.92))
+	_outline(k, 8)
+	var tw := create_tween().set_loops()
+	tw.tween_property(k, "modulate:a", 0.35, 0.8)
+	tw.tween_property(k, "modulate:a", 1.0, 0.8)
+	var h := _label(v, "WASD 이동 · Shift 달리기 · Space 점프 · 클릭 꼬리치기 · 마우스 카메라 · R 층 다시 시작", 18, Color(0.95, 0.92, 1.0))
 	h.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_outline(h, 6)
 
 
 func hide_title() -> void:
@@ -114,9 +163,13 @@ func hide_title() -> void:
 	tw.tween_callback(_title.hide)
 
 
-func set_floor(n: int, title: String) -> void:
-	_floor_label.text = "%d층 · %s" % [n, LevelBase.zone_name(n)]
-	_zone_label.text = title
+func set_level(lv: LevelBase, n: int) -> void:
+	level = lv
+	_map.level = lv
+	if lv:
+		_floor_label.text = "%d층 · %s" % [n, LevelBase.zone_name(n)]
+	else:
+		_floor_label.text = "%d층" % n
 
 
 func show_hint(text: String, duration := 4.5) -> void:
@@ -136,11 +189,36 @@ func fade_to(alpha: float, time := 0.6) -> Tween:
 	return tw
 
 
+func _input(event: InputEvent) -> void:
+	var pad := _gamepad
+	if event is InputEventJoypadButton:
+		pad = true
+	elif event is InputEventJoypadMotion and absf((event as InputEventJoypadMotion).axis_value) > 0.4:
+		pad = true
+	elif event is InputEventKey or event is InputEventMouseButton:
+		pad = false
+	if pad != _gamepad:
+		_gamepad = pad
+		_key_jump.text = "A" if pad else "Space"
+		_key_attack.text = "B" if pad else "클릭"
+
+
 func _process(delta: float) -> void:
 	if player:
-		_warmth_bar.value = player.warmth
-		_stamina_bar.value = player.stamina
-		_warmth_fill.bg_color = COLD.lerp(WARM, player.warmth / 100.0)
+		_portrait.warmth = player.warmth / 100.0
+		_portrait.stamina = player.stamina / 100.0
+		_portrait.hurt = player.hp < MousePlayer.MAX_HP and player._invuln > 0.0
+		_hearts.hp = player.hp
+		_hearts.max_hp = MousePlayer.MAX_HP
+		_map.player = player
+		if player.cheese != _last_cheese:
+			if _last_cheese >= 0 and player.cheese > _last_cheese:
+				_cheese_pop = 1.0
+			_last_cheese = player.cheese
+			_cheese_label.text = "× %d" % player.cheese
+	_cheese_pop = move_toward(_cheese_pop, 0.0, delta * 4.0)
+	_cheese_label.scale = Vector2.ONE * (1.0 + 0.3 * _cheese_pop)
+	_cheese_label.pivot_offset = _cheese_label.size * 0.5
 
 	_hint_time -= delta
 	_hint_panel.modulate.a = move_toward(_hint_panel.modulate.a, 1.0 if _hint_time > 0.0 else 0.0, delta * 4.0)
@@ -149,47 +227,242 @@ func _process(delta: float) -> void:
 		_center_label.modulate.a = move_toward(_center_label.modulate.a, 0.0, delta * 2.0)
 
 
-# ---------------------------------------------------------------- widgets
+# ---------------------------------------------------------------- helpers
 
-func _box(c: Color, radius: int) -> StyleBoxFlat:
+func _box(c: Color, radius: int, mx := 16, my := 10) -> StyleBoxFlat:
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = c
 	sb.set_corner_radius_all(radius)
-	sb.content_margin_left = 16
-	sb.content_margin_right = 16
-	sb.content_margin_top = 10
-	sb.content_margin_bottom = 10
+	sb.content_margin_left = mx
+	sb.content_margin_right = mx
+	sb.content_margin_top = my
+	sb.content_margin_bottom = my
+	sb.anti_aliasing = true
 	return sb
 
 
-func _label(parent: Control, text: String, size: int, color: Color) -> Label:
+func _label(parent: Node, text: String, size: int, color: Color) -> Label:
 	var l := Label.new()
 	l.text = text
 	l.add_theme_font_size_override("font_size", size)
 	l.add_theme_color_override("font_color", color)
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	parent.add_child(l)
 	return l
 
 
-func _bar(parent: Control, caption: String) -> ProgressBar:
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 10)
-	parent.add_child(row)
-	var l := _label(row, caption, 15, Color(0.9, 0.94, 1.0))
-	l.custom_minimum_size = Vector2(36, 0)
-	var b := ProgressBar.new()
-	b.custom_minimum_size = Vector2(200, 14)
-	b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	b.show_percentage = false
-	b.max_value = 100.0
-	b.value = 100.0
-	var bg := StyleBoxFlat.new()
-	bg.bg_color = Color(1, 1, 1, 0.18)
-	bg.set_corner_radius_all(7)
-	var fill := StyleBoxFlat.new()
-	fill.bg_color = WARM
-	fill.set_corner_radius_all(7)
-	b.add_theme_stylebox_override("background", bg)
-	b.add_theme_stylebox_override("fill", fill)
-	row.add_child(b)
-	return b
+func _outline(l: Label, size: int, c := Color(0.25, 0.15, 0.3, 0.85)) -> void:
+	l.add_theme_color_override("font_outline_color", c)
+	l.add_theme_constant_override("outline_size", size)
+
+
+func _button_pill(parent: Control, key: String, action: String) -> Array:
+	var p := PanelContainer.new()
+	p.add_theme_stylebox_override("panel", _box(PANEL, 26, 8, 6))
+	p.size_flags_horizontal = Control.SIZE_SHRINK_END
+	parent.add_child(p)
+	var r := HBoxContainer.new()
+	r.add_theme_constant_override("separation", 10)
+	p.add_child(r)
+	var kp := PanelContainer.new()
+	var ks := _box(Color(0.98, 0.97, 1.0), 20, 10, 2)
+	kp.add_theme_stylebox_override("panel", ks)
+	kp.custom_minimum_size = Vector2(40, 40)
+	r.add_child(kp)
+	var kl := _label(kp, key, 22, INK)
+	kl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	kl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	var al := _label(r, action, 24, Color.WHITE)
+	var pad := Control.new()
+	pad.custom_minimum_size = Vector2(6, 0)
+	r.add_child(pad)
+	kl.text = "Space" if key == "A" else "클릭"
+	return [kl, al]
+
+
+# ================================================================ widgets
+
+## 실시간 3D 생쥐 얼굴 + 체온 링 + 기력 링
+class PortraitRing extends Control:
+	var warmth := 1.0
+	var stamina := 1.0
+	var hurt := false
+	var _vp: SubViewport
+	var _tex: TextureRect
+	var _model: MouseModel
+
+	func _ready() -> void:
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_vp = SubViewport.new()
+		_vp.size = Vector2i(256, 256)
+		_vp.own_world_3d = true
+		_vp.transparent_bg = true
+		_vp.msaa_3d = Viewport.MSAA_4X
+		add_child(_vp)
+		_model = MouseModel.new()
+		_vp.add_child(_model)
+		var cam := Camera3D.new()
+		cam.fov = 30.0
+		_vp.add_child(cam)
+		cam.position = Vector3(0.0, 0.86, -1.55)
+		cam.look_at(Vector3(0, 0.84, 0), Vector3.UP)
+		var sun := DirectionalLight3D.new()
+		sun.light_color = Color(1.0, 0.92, 0.82)
+		sun.light_energy = 1.3
+		_vp.add_child(sun)
+		sun.look_at_from_position(Vector3(1, 2, -2), Vector3.ZERO, Vector3.UP)
+		var env := Environment.new()
+		env.background_mode = Environment.BG_CLEAR_COLOR
+		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+		env.ambient_light_color = Color(0.95, 0.88, 0.95)
+		env.ambient_light_energy = 0.8
+		var we := WorldEnvironment.new()
+		we.environment = env
+		_vp.add_child(we)
+
+		_tex = TextureRect.new()
+		_tex.texture = _vp.get_texture()
+		_tex.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		_tex.stretch_mode = TextureRect.STRETCH_SCALE
+		_tex.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var sh := Shader.new()
+		sh.code = "shader_type canvas_item;\nvoid fragment(){ vec4 c = texture(TEXTURE, UV); float r = length(UV - vec2(0.5)); c.a *= smoothstep(0.5, 0.485, r); COLOR = c; }"
+		var sm := ShaderMaterial.new()
+		sm.shader = sh
+		_tex.material = sm
+		add_child(_tex)
+
+	func _process(_delta: float) -> void:
+		var inset := 12.0
+		_tex.position = Vector2(inset, inset)
+		_tex.size = size - Vector2(inset, inset) * 2.0
+		_model.shivering = warmth < 0.3
+		queue_redraw()
+
+	func _draw() -> void:
+		var c := size * 0.5
+		var r := size.x * 0.5
+		draw_circle(c + Vector2(0, 3), r, Color(0.2, 0.1, 0.2, 0.25))
+		draw_circle(c, r, Color(0.96, 0.88, 0.8))
+		draw_circle(c, r - 12.0, Color(1.0, 0.86, 0.72) if not hurt else Color(1.0, 0.55, 0.5))
+		# 체온 링: 따뜻하면 주황, 차가우면 파랑
+		var warm_c := Color(0.35, 0.65, 1.0).lerp(Color(1.0, 0.55, 0.2), warmth)
+		draw_arc(c, r - 6.0, 0, TAU, 64, Color(0.45, 0.38, 0.5, 0.45), 8.0, true)
+		draw_arc(c, r - 6.0, -PI / 2, -PI / 2 + TAU * warmth, 64, warm_c, 8.0, true)
+		# 기력 링 (줄었을 때만)
+		if stamina < 0.995:
+			draw_arc(c, r + 7.0, -PI / 2, -PI / 2 + TAU * stamina, 64, Color(0.55, 0.9, 0.45, 0.95), 5.0, true)
+		# 작은 온도계 표시
+		var tp := c + Vector2(r * 0.72, r * 0.72)
+		draw_circle(tp, 15, Color(0.98, 0.96, 1.0))
+		draw_circle(tp, 11, warm_c)
+
+
+## 하트 (가득/빈)
+class HeartRow extends Control:
+	var hp := 3
+	var max_hp := 3
+	var _shown := 3
+	var _bump := 0.0
+
+	func _ready() -> void:
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	func _process(delta: float) -> void:
+		if hp != _shown:
+			_bump = 1.0
+			_shown = hp
+		_bump = move_toward(_bump, 0.0, delta * 3.0)
+		queue_redraw()
+
+	func _heart(center: Vector2, s: float) -> PackedVector2Array:
+		var pts := PackedVector2Array()
+		for i in 48:
+			var t := i / 48.0 * TAU
+			var x := 16.0 * pow(sin(t), 3)
+			var y := -(13.0 * cos(t) - 5.0 * cos(2 * t) - 2.0 * cos(3 * t) - cos(4 * t))
+			pts.append(center + Vector2(x, y) * s)
+		return pts
+
+	func _draw() -> void:
+		for i in max_hp:
+			var center := Vector2(26 + i * 52, 24)
+			var s := 1.3
+			if i == hp - 1 or i == hp:
+				s *= 1.0 + 0.25 * _bump
+			draw_colored_polygon(_heart(center + Vector2(0, 3), s * 1.08), Color(0.3, 0.1, 0.15, 0.35))
+			draw_colored_polygon(_heart(center, s * 1.12), Color(1, 1, 1))
+			if i < hp:
+				draw_colored_polygon(_heart(center, s), Color(0.9, 0.16, 0.2))
+				draw_circle(center + Vector2(-8, -8) * s / 1.3, 4.0, Color(1, 0.75, 0.75, 0.9))
+			else:
+				draw_colored_polygon(_heart(center, s), Color(0.55, 0.5, 0.58))
+
+
+## 치즈 아이콘 (2D)
+class CheeseIcon extends Control:
+	func _draw() -> void:
+		var o := Vector2(4, 6)
+		var tri := PackedVector2Array([o + Vector2(0, 28), o + Vector2(38, 28), o + Vector2(38, 4)])
+		var top := PackedVector2Array([o + Vector2(0, 28), o + Vector2(38, 4), o + Vector2(30, 0), o + Vector2(-4, 22)])
+		draw_colored_polygon(top, Color(1.0, 0.9, 0.45))
+		draw_colored_polygon(tri, Color(1.0, 0.76, 0.2))
+		draw_circle(o + Vector2(26, 20), 3.5, Color(0.88, 0.58, 0.12))
+		draw_circle(o + Vector2(33, 13), 2.5, Color(0.88, 0.58, 0.12))
+		draw_circle(o + Vector2(14, 15), 2.5, Color(0.95, 0.75, 0.25))
+
+
+## 미니맵: 플레이어 주변을 위에서 본 모습 (위쪽 = 냉장고 안쪽 벽)
+class MiniMap extends Control:
+	var level: LevelBase
+	var player: MousePlayer
+	const SCALE := 4.0
+
+	func _ready() -> void:
+		clip_contents = true
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	func _process(_delta: float) -> void:
+		queue_redraw()
+
+	func _to_screen(p: Vector2, center: Vector2) -> Vector2:
+		return size * 0.5 + (p - center) * SCALE
+
+	func _rect(r: Rect2, center: Vector2) -> Rect2:
+		return Rect2(_to_screen(r.position, center), r.size * SCALE)
+
+	func _draw() -> void:
+		var bg := StyleBoxFlat.new()
+		bg.bg_color = Color(0.2, 0.17, 0.28, 0.6)
+		bg.set_corner_radius_all(24)
+		draw_style_box(bg, Rect2(Vector2.ZERO, size))
+		if level == null or player == null:
+			return
+		var center := Vector2(player.global_position.x, player.global_position.z)
+		var shelf := Rect2(-LevelBase.W, -LevelBase.D, LevelBase.W * 2, LevelBase.D * 2)
+		draw_rect(_rect(shelf, center), Color(0.82, 0.8, 0.88, 0.85))
+		for h in level.map_holes:
+			draw_rect(_rect(h, center), Color(0.15, 0.12, 0.2, 0.9))
+		for e in level.map_rects:
+			var r: Rect2 = e[0]
+			var top: float = e[1]
+			if top < 0.25:
+				continue
+			var shade := clampf(1.0 - top / 4.0, 0.25, 0.85)
+			draw_rect(_rect(r, center), Color(shade, shade * 0.97, shade * 1.05, 0.95))
+		if level.map_exit.size.x > 0.0:
+			var er := _rect(level.map_exit, center)
+			draw_rect(er.grow(2), Color(0.5, 0.85, 1.0, 0.5 + 0.4 * sin(Time.get_ticks_msec() * 0.006)))
+		for cp in level.map_checkpoints:
+			draw_circle(_to_screen(cp, center), 3.5, Color(1.0, 0.82, 0.3))
+		for m in level.get_tree().get_nodes_in_group("enemy"):
+			var mp := (m as Node3D).global_position
+			draw_circle(_to_screen(Vector2(mp.x, mp.z), center), 3.0, Color(0.45, 0.75, 0.35))
+		# 플레이어 화살표
+		var yaw := player.model.rotation.y
+		var fwd := Vector2(-sin(yaw), -cos(yaw))
+		var side := Vector2(-fwd.y, fwd.x)
+		var p := size * 0.5
+		var arrow := PackedVector2Array([p + fwd * 10, p - fwd * 6 + side * 7, p - fwd * 2, p - fwd * 6 - side * 7])
+		draw_colored_polygon(arrow, Color(1.0, 0.85, 0.2))
+		draw_polyline(PackedVector2Array([arrow[0], arrow[1], arrow[2], arrow[3], arrow[0]]), Color(0.4, 0.25, 0.1), 1.5, true)

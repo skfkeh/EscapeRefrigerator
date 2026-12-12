@@ -4,7 +4,7 @@ class_name CameraRig
 
 var target: Node3D
 var yaw := 0.0
-var pitch := -0.38
+var pitch := -0.45
 var sensitivity := 0.004
 var arm: SpringArm3D
 var cam: Camera3D
@@ -13,14 +13,14 @@ var cam: Camera3D
 func _ready() -> void:
 	top_level = true
 	arm = SpringArm3D.new()
-	arm.spring_length = 4.2
+	arm.spring_length = 6.0
 	arm.margin = 0.15
 	var s := SphereShape3D.new()
 	s.radius = 0.2
 	arm.shape = s
 	add_child(arm)
 	cam = Camera3D.new()
-	cam.fov = 65.0
+	cam.fov = 58.0
 	cam.near = 0.05
 	arm.add_child(cam)
 	cam.current = true
@@ -43,7 +43,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if b.button_index == MOUSE_BUTTON_WHEEL_UP:
 			arm.spring_length = maxf(1.8, arm.spring_length - 0.3)
 		elif b.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			arm.spring_length = minf(8.0, arm.spring_length + 0.3)
+			arm.spring_length = minf(12.0, arm.spring_length + 0.3)
 
 
 func _process(delta: float) -> void:

@@ -21,6 +21,7 @@ var _t := 0.0
 var _blink_timer := 2.5
 var _blink_left := 0.0
 var _squash := 0.0
+var _spin := 0.0
 
 var _root: Node3D
 var _head: Node3D
@@ -37,6 +38,11 @@ func _ready() -> void:
 
 func on_jump() -> void:
 	_squash = 1.0
+
+
+## 꼬리 치기 공격: 한 바퀴 빙글
+func spin() -> void:
+	_spin = 1.0
 
 
 # ---------------------------------------------------------------- build
@@ -190,6 +196,13 @@ func _process(delta: float) -> void:
 		lean = -0.45
 	_root.rotation.x = lerpf(_root.rotation.x, lean, 8.0 * delta)
 	_root.position.x = sin(_t * 70.0) * 0.01 if shivering else 0.0
+
+	# 꼬리 치기 회전
+	if _spin > 0.0:
+		_spin = maxf(0.0, _spin - delta * 3.2)
+		_root.rotation.y = (1.0 - _spin) * TAU
+	else:
+		_root.rotation.y = 0.0
 
 	# 점프 시 늘어남
 	_squash = move_toward(_squash, 0.0, delta * 3.0)
