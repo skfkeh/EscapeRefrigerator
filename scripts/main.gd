@@ -149,7 +149,8 @@ func _setup_input() -> void:
 	_bind("jump", [KEY_SPACE])
 	_bind("run", [KEY_SHIFT])
 	_bind("cam_left", [KEY_Q])
-	_bind("cam_right", [KEY_E])
+	_bind("cam_right", [KEY_C])
+	_bind("interact", [KEY_E, KEY_K])
 	_bind("reset_floor", [KEY_R])
 	_bind("attack", [KEY_J, KEY_F])
 	var click := InputEventMouseButton.new()
@@ -166,6 +167,7 @@ func _setup_input() -> void:
 	_bind_joy_button("run", JOY_BUTTON_RIGHT_SHOULDER)
 	_bind_joy_button("attack", JOY_BUTTON_B)
 	_bind_joy_button("attack", JOY_BUTTON_X)
+	_bind_joy_button("interact", JOY_BUTTON_Y)
 	_bind_joy_button("reset_floor", JOY_BUTTON_BACK)
 
 

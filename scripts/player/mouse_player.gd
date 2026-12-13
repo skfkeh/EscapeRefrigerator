@@ -14,6 +14,8 @@ const ATTACK_COOLDOWN := 0.45
 const MAX_HP := 3
 const FALL_Y := -2.5
 const STEP_HEIGHT := 0.32   # 이 높이 이하의 턱은 걸어서 올라간다
+const CARRY_REACH := 1.0     # 이 거리 안의 가벼운 물건을 들 수 있다
+const CARRY_SPEED := 0.8     # 들고 있을 때 이동 속도 배율
 
 signal hp_changed(hp: int)
 
@@ -44,6 +46,8 @@ var last_eat_ms := -100000
 var fainted := false
 var _shape: CollisionShape3D
 var _ghost_frames := 0
+var carrying: Pushable = null
+var _lift := 0.0
 
 
 func _ready() -> void:
@@ -84,6 +88,8 @@ func _physics_process(delta: float) -> void:
 	else:
 		stamina = minf(100.0, stamina + 16.0 * delta)
 	var speed := RUN_SPEED if running else WALK_SPEED
+	if carrying:
+		speed *= CARRY_SPEED
 	if sticky:
 		speed *= 0.4
 	var target := dir * speed
@@ -111,15 +117,22 @@ func _physics_process(delta: float) -> void:
 	else:
 		_jump_buffer -= delta
 	if _jump_buffer > 0.0 and _coyote > 0.0:
-		velocity.y = JUMP_VELOCITY * (0.7 if sticky else 1.0)
+		velocity.y = JUMP_VELOCITY * (0.7 if sticky else 1.0) * (0.85 if carrying else 1.0)
 		_jump_buffer = 0.0
 		_coyote = 0.0
 		model.on_jump()
 
 	# 공격
 	_attack_cd -= delta
-	if active and Input.is_action_just_pressed("attack") and _attack_cd <= 0.0:
+	if active and Input.is_action_just_pressed("attack") and _attack_cd <= 0.0 and not carrying:
 		_attack()
+
+	# 들기 / 내려놓기
+	if active and Input.is_action_just_pressed("interact"):
+		if carrying:
+			drop()
+		else:
+			pick_up()
 
 	move_and_slide()
 	var pushing := _push_bodies(delta)
@@ -128,6 +141,7 @@ func _physics_process(delta: float) -> void:
 
 	# 카메라가 항상 등 뒤에 고정: 생쥐는 늘 카메라 정면을 바라본다 (A/D 는 옆걸음)
 	model.rotation.y = yaw
+	_update_carry(delta)
 
 	# 체온
 	var rate := -cold_rate
@@ -175,6 +189,91 @@ func _try_step(d: Vector3) -> void:
 	if test_move(raised, d * 0.25):
 		return
 	global_position += up + d * 0.12
+
+
+# ---------------------------------------------------------------- 들기
+
+func _forward() -> Vector3:
+	var yaw := camera_rig.yaw if camera_rig else 0.0
+	return Vector3(0, 0, -1).rotated(Vector3.UP, yaw)
+
+
+## 가장 가까운 가벼운 물건을 머리 위로 든다. 무거운 것만 있으면 안내만 한다.
+func pick_up() -> bool:
+	var here := global_position
+	var best: Pushable = null
+	var best_d := INF
+	var heavy_near := false
+	for n in get_tree().get_nodes_in_group("pushable"):
+		var p := n as Pushable
+		if p == null or p.carried:
+			continue
+		var d := Vector2(p.global_position.x - here.x, p.global_position.z - here.z).length()
+		var reach := CARRY_REACH + maxf(p.size.x, p.size.z) * 0.5
+		var dy := p.global_position.y - here.y
+		if d > reach or dy < -0.2 or dy > 1.2:
+			continue
+		if not p.carryable:
+			heavy_near = true
+			continue
+		if d < best_d:
+			best_d = d
+			best = p
+	if best == null:
+		if heavy_near:
+			get_tree().call_group("hud", "show_hint", "끙… 너무 무거워서 들 수 없다. 몸으로 밀어 보자!")
+		return false
+	carrying = best
+	best.set_carried(true)
+	_lift = 0.0
+	return true
+
+
+## 앞쪽 빈자리에 내려놓는다. 자리가 없으면 거절.
+func drop() -> bool:
+	if carrying == null:
+		return false
+	var p := carrying
+	var shape := p.first_shape()
+	var ext := maxf(p.size.x, p.size.z) * 0.5
+	var fwd := _forward()
+	var space := get_world_3d().direct_space_state
+	for dist in [0.5 + ext, 0.3 + ext]:
+		var spot: Vector3 = global_position + fwd * dist
+		spot.y = global_position.y + p.half_height() + 0.04
+		var q := PhysicsShapeQueryParameters3D.new()
+		q.shape = shape
+		q.transform = Transform3D(Basis(), spot)
+		q.exclude = [get_rid(), p.get_rid()]
+		if space.intersect_shape(q, 1).is_empty():
+			p.global_position = spot
+			p.global_rotation = Vector3.ZERO
+			p.set_carried(false)
+			carrying = null
+			return true
+	get_tree().call_group("hud", "show_hint", "놓을 자리가 없다. 조금 비켜서 내려놓자.")
+	return false
+
+
+func _update_carry(delta: float) -> void:
+	if carrying == null:
+		return
+	if not is_instance_valid(carrying):
+		carrying = null
+		return
+	_lift = minf(1.0, _lift + delta * 6.0)
+	var top := global_position + Vector3(0, 1.15 + carrying.half_height(), 0)
+	carrying.global_position = carrying.global_position.lerp(top, _lift)
+	carrying.global_rotation = Vector3(0, camera_rig.yaw if camera_rig else 0.0, 0)
+
+
+## 들고 있던 물건을 그 자리(발 앞)에 떨어뜨린다 (넘어지거나 순간이동할 때)
+func _release_carry() -> void:
+	if carrying and is_instance_valid(carrying):
+		var p := carrying
+		p.global_position = p.get_meta("home", p.global_position)
+		p.set_carried(false)
+	carrying = null
 
 
 func _attack() -> void:
@@ -260,6 +359,7 @@ func exit_zone(z: Node) -> void:
 ## 순간이동: 물리 엔진이 이동을 '빠른 충돌'로 보고 주변 물체를 튕겨내지 않도록
 ## 두 프레임 동안 충돌을 끈 채로 옮긴다.
 func _teleport(pos: Vector3) -> void:
+	_release_carry()
 	_shape.disabled = true
 	_ghost_frames = 2
 	global_position = pos

@@ -4,6 +4,7 @@ class_name CameraRig
 ## 위아래는 좁은 범위에서만 움직여 항상 생쥐의 뒷모습이 보이게 한다. 휠로 거리 조절.
 
 var target: Node3D
+var _carry_lift := 0.0
 var yaw := 0.0
 var pitch := -0.38
 var sensitivity := 0.004
@@ -51,6 +52,9 @@ func _process(delta: float) -> void:
 	# 키보드로도 카메라 회전 (Q / E)
 	yaw += (Input.get_action_strength("cam_left") - Input.get_action_strength("cam_right")) * 2.2 * delta
 	if target:
-		var goal := target.global_position + Vector3(0, 0.9, 0)
+		# 물건을 들고 있으면 머리 위 물건 너머로 보이도록 살짝 높인다
+		var lift_goal := 0.6 if target.get("carrying") else 0.0
+		_carry_lift = move_toward(_carry_lift, lift_goal, delta * 2.0)
+		var goal := target.global_position + Vector3(0, 0.9 + _carry_lift, 0)
 		global_position = global_position.lerp(goal, 1.0 - exp(-12.0 * delta))
 	rotation = Vector3(pitch, yaw, 0.0)

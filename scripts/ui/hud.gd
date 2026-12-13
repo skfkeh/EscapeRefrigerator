@@ -17,6 +17,8 @@ var _btn_jump: Label
 var _btn_attack: Label
 var _key_jump: Label
 var _key_attack: Label
+var _key_carry: Label
+var _btn_carry: Label
 var _hint_panel: PanelContainer
 var _hint_label: Label
 var _hint_time := 0.0
@@ -90,6 +92,9 @@ func _ready() -> void:
 	var a := _button_pill(btns, "B", "공격")
 	_key_attack = a[0]
 	_btn_attack = a[1]
+	var c := _button_pill(btns, "Y", "들기")
+	_key_carry = c[0]
+	_btn_carry = c[1]
 
 	# ── 아래 가운데: 힌트 말풍선
 	_hint_panel = PanelContainer.new()
@@ -152,7 +157,7 @@ func _build_title() -> void:
 	var tw := create_tween().set_loops()
 	tw.tween_property(k, "modulate:a", 0.35, 0.8)
 	tw.tween_property(k, "modulate:a", 1.0, 0.8)
-	var h := _label(v, "WASD 이동 · Shift 달리기 · Space 점프 · 클릭 꼬리치기 · 마우스 카메라 · R 층 다시 시작", 18, Color(0.95, 0.92, 1.0))
+	var h := _label(v, "WASD 이동 · Shift 달리기 · Space 점프 · 클릭 꼬리치기 · E 들기/놓기 · 마우스 카메라 · R 층 다시 시작", 18, Color(0.95, 0.92, 1.0))
 	h.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_outline(h, 6)
 
@@ -201,6 +206,7 @@ func _input(event: InputEvent) -> void:
 		_gamepad = pad
 		_key_jump.text = "A" if pad else "Space"
 		_key_attack.text = "B" if pad else "클릭"
+		_key_carry.text = "Y" if pad else "E"
 
 
 func _process(delta: float) -> void:
@@ -212,6 +218,7 @@ func _process(delta: float) -> void:
 		_hearts.hp = player.hp
 		_hearts.max_hp = MousePlayer.MAX_HP
 		_map.player = player
+		_btn_carry.text = "내려놓기" if player.carrying else "들기"
 		if player.cheese != _last_cheese:
 			if _last_cheese >= 0 and player.cheese > _last_cheese:
 				_cheese_pop = 1.0
@@ -297,7 +304,7 @@ func _button_pill(parent: Control, key: String, action: String) -> Array:
 	var pad := Control.new()
 	pad.custom_minimum_size = Vector2(6, 0)
 	r.add_child(pad)
-	kl.text = "Space" if key == "A" else "클릭"
+	kl.text = {"A": "Space", "B": "클릭", "Y": "E"}.get(key, key)
 	return [kl, al]
 
 
@@ -429,7 +436,7 @@ class CheeseIcon extends Control:
 class MiniMap extends Control:
 	var level: LevelBase
 	var player: MousePlayer
-	const SCALE := 4.0
+	const SCALE := 3.2
 
 	func _ready() -> void:
 		clip_contents = true

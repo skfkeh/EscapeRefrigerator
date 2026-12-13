@@ -440,8 +440,11 @@ static func ice_block(lv: LevelBase, x: float, z: float, sz: Vector3, y0 := 0.0)
 
 # ---------------------------------------------------------------- pushable foods
 
+## (가벼움) 버터 — 들어서 옮길 수 있다
 static func push_butter(lv: LevelBase, pos: Vector3, sz := Vector3(1.4, 0.9, 1.0)) -> Pushable:
 	var p := lv.add_pushable(pos, sz, Color(0.98, 0.87, 0.45), 2.0, "box", false, true)
+	p.carryable = true
+	p.add_to_group("carryable")
 	_mi(p, box_mesh(sz), mat(Color(0.98, 0.88, 0.5), 0.4), Vector3.ZERO)
 	_mi(p, box_mesh(Vector3(sz.x * 0.6, sz.y + 0.01, sz.z + 0.01)), mat(Color(0.92, 0.94, 0.98), 0.6), Vector3(0.0, 0, 0))
 	return p
@@ -479,3 +482,151 @@ static func push_yogurt(lv: LevelBase, pos: Vector3, r := 0.55, h := 0.9) -> Pus
 	_mi(p, cyl_mesh(r, r, h), mat(Color(0.98, 0.97, 0.95), 0.6), Vector3.ZERO)
 	_mi(p, cyl_mesh(r * 1.01, r * 1.01, h * 0.4), mat(Color(0.55, 0.75, 0.95), 0.6), Vector3(0, 0.05, 0))
 	return p
+
+
+## (가벼움) 달걀 — 들어서 옮길 수 있다. 달걀 받침(에그컵)에 올리면 스위치가 켜진다.
+static func push_egg(lv: LevelBase, pos: Vector3) -> Pushable:
+	var sz := Vector3(0.62, 0.82, 0.62)
+	var p := lv.add_pushable(pos, sz, Color(0.99, 0.95, 0.86), 1.2, "egg", false, true)
+	p.carryable = true
+	p.add_to_group("carryable")
+	var em := mat(Color(0.99, 0.95, 0.87), 0.3)
+	_mi(p, sph_mesh(sz.x * 0.5), em, Vector3(0, -0.03, 0), Vector3.ZERO, Vector3(1, sz.y / sz.x, 1))
+	return p
+
+
+## (가벼움) 작은 치즈 조각 — 들 수 있지만 스위치를 누를 만큼 무겁지는 않다
+static func push_small_cheese(lv: LevelBase, pos: Vector3) -> Pushable:
+	var sz := Vector3(0.8, 0.6, 0.8)
+	var p := lv.add_pushable(pos, sz, Color.WHITE, 1.2, "box", false, true)
+	p.carryable = true
+	p.add_to_group("carryable")
+	_mi(p, box_mesh(sz), mat(Color(1.0, 0.8, 0.28), 0.5), Vector3.ZERO)
+	return p
+
+
+# ---------------------------------------------------------------- maze blocks
+
+static var _mz := {}
+
+
+## 미로 벽용 메시/재질 캐시 (수백 개를 만들기 때문에 공유한다)
+static func _cached(key: String, make: Callable) -> Variant:
+	if not _mz.has(key):
+		_mz[key] = make.call()
+	return _mz[key]
+
+
+static func _cmat(c: Color, rough := 0.5, metal := 0.0) -> StandardMaterial3D:
+	return _cached("m%s/%s/%s" % [c.to_html(), rough, metal], func(): return mat(c, rough, metal))
+
+
+static func _ccyl(r: float, h: float) -> CylinderMesh:
+	return _cached("c%s/%s" % [r, h], func(): return cyl_mesh(r, r, h, 20))
+
+
+static func _cbox(v: Vector3) -> BoxMesh:
+	return _cached("b%s" % v, func(): return box_mesh(v))
+
+
+static func _csph(r: float) -> SphereMesh:
+	return _cached("s%s" % r, func(): return sph_mesh(r))
+
+
+## 미로 벽 한 칸: 칸 크기 그대로의 상자 충돌체 하나 + 무작위 음식 더미 그림.
+## 높이는 늘 2.0 이상 — 버터(0.9)를 밟고 뛰어도(0.9 + 0.97) 넘을 수 없다.
+static func maze_block(lv: LevelBase, center: Vector3, cell: float, rng: RandomNumberGenerator) -> StaticBody3D:
+	var s := cell * 0.96
+	var kind := rng.randi_range(0, 8)
+	var h := 2.2
+	var b := StaticBody3D.new()
+	b.position = center
+	b.rotation.y = rng.randi_range(0, 3) * PI * 0.5
+	lv.add_child(b)
+	match kind:
+		0:  # 우유팩
+			h = rng.randf_range(3.6, 4.6)
+			var w := s * 0.92
+			_mi(b, _cbox(Vector3(w, h, w)), _cached("milk_mat", func(): return tex_mat(milk_print(), 0.7)), Vector3(0, h * 0.5, 0))
+			var roof: PrismMesh = _cached("roof%s" % w, func():
+				var pm := PrismMesh.new()
+				pm.size = Vector3(w, w * 0.45, w)
+				return pm)
+			_mi(b, roof, _cmat(Color(0.32, 0.56, 0.92), 0.6), Vector3(0, h + w * 0.225, 0))
+		1:  # 잼 병 넷
+			h = 2.3
+			var jams := [Color(0.62, 0.08, 0.1), Color(0.95, 0.55, 0.1), Color(0.45, 0.1, 0.4), Color(0.85, 0.25, 0.35)]
+			var lid: StandardMaterial3D = _cached("lid", func():
+				var m := tex_mat(gingham(), 0.6)
+				m.uv1_scale = Vector3(3, 1.5, 1)
+				return m)
+			for k in 4:
+				var p := Vector3((k % 2 - 0.5) * s * 0.5, 0, (k / 2 - 0.5) * s * 0.5)
+				_mi(b, _ccyl(s * 0.23, h - 0.3), _cmat(jams[(k + rng.randi()) % 4], 0.3), p + Vector3(0, (h - 0.3) * 0.5, 0))
+				_mi(b, _ccyl(s * 0.245, 0.3), lid, p + Vector3(0, h - 0.15, 0))
+		2:  # 통조림 탑
+			h = 2.4
+			var label: StandardMaterial3D = _cached("apple_mat", func(): return tex_mat(apple_label(), 0.5))
+			for k in 4:
+				var p := Vector3((k % 2 - 0.5) * s * 0.5, 0, (k / 2 - 0.5) * s * 0.5)
+				_mi(b, _ccyl(s * 0.24, 1.2), label, p + Vector3(0, 0.6, 0))
+				_mi(b, _ccyl(s * 0.24, 1.2), label, p + Vector3(0, 1.8, 0))
+		3:  # 반찬통 2단
+			h = 2.6
+			var lids := [Color(0.25, 0.4, 0.8), Color(0.9, 0.4, 0.45), Color(0.35, 0.7, 0.45), Color(0.95, 0.7, 0.3)]
+			var fills := [Color(0.85, 0.45, 0.35), Color(0.6, 0.8, 0.4), Color(0.97, 0.93, 0.85), Color(0.95, 0.75, 0.4)]
+			var glass_m: StandardMaterial3D = _cached("tupglass", func(): return glass(Color(0.95, 0.97, 1.0, 0.3)))
+			for k in 2:
+				var y := k * 1.3
+				_mi(b, _cbox(Vector3(s * 0.9, 0.7, s * 0.9)), _cmat(fills[rng.randi() % 4], 0.8), Vector3(0, y + 0.4, 0))
+				_mi(b, _cbox(Vector3(s, 1.15, s)), glass_m, Vector3(0, y + 0.575, 0))
+				_mi(b, _cbox(Vector3(s + 0.08, 0.15, s + 0.08)), _cmat(lids[rng.randi() % 4], 0.3), Vector3(0, y + 1.22, 0))
+		4:  # 치즈 바퀴
+			h = 2.0
+			_mi(b, _ccyl(s * 0.48, 2.0), _cmat(Color(1.0, 0.8, 0.3), 0.5), Vector3(0, 1.0, 0))
+			_mi(b, _ccyl(s * 0.485, 0.25), _cmat(Color(0.85, 0.45, 0.15), 0.5), Vector3(0, 1.88, 0))
+			for k in 4:
+				var a := k * 1.7 + rng.randf()
+				_mi(b, _csph(0.22), _cmat(Color(0.88, 0.62, 0.15)), Vector3(cos(a) * s * 0.47, 0.5 + k * 0.33, sin(a) * s * 0.47), Vector3.ZERO, Vector3(1, 1, 1))
+		5:  # 병 셋
+			h = 3.4
+			var cols := [Color(0.3, 0.6, 0.35, 0.85), Color(0.95, 0.5, 0.2, 0.9), Color(0.6, 0.15, 0.2, 0.9)]
+			for k in 3:
+				var a := k * TAU / 3.0
+				var p := Vector3(cos(a), 0, sin(a)) * s * 0.24
+				var c: Color = cols[(k + rng.randi()) % 3]
+				_mi(b, _ccyl(s * 0.21, 2.6), _cmat(c, 0.15), p + Vector3(0, 1.3, 0))
+				_mi(b, _ccyl(s * 0.1, 0.8), _cmat(c, 0.15), p + Vector3(0, 3.0, 0))
+				_mi(b, _ccyl(s * 0.215, 0.8), _cmat(Color(0.98, 0.96, 0.9), 0.6), p + Vector3(0, 1.2, 0))
+		6:  # 두부 위 양배추
+			h = 2.2
+			_mi(b, _cbox(Vector3(s, 1.0, s)), _cmat(Color(0.97, 0.96, 0.9), 0.85), Vector3(0, 0.5, 0))
+			_mi(b, _csph(s * 0.45), _cmat(Color(0.55, 0.8, 0.4), 0.7), Vector3(0, 1.0 + s * 0.4, 0), Vector3.ZERO, Vector3(1, 0.85, 1))
+			h = 1.0 + s * 0.78
+		7:  # 음료 캔 피라미드
+			h = 3.2
+			var cans := [Color(0.85, 0.15, 0.15), Color(0.15, 0.45, 0.85), Color(0.2, 0.7, 0.35), Color(0.95, 0.75, 0.2)]
+			for k in 4:
+				var p := Vector3((k % 2 - 0.5) * s * 0.5, 0.8, (k / 2 - 0.5) * s * 0.5)
+				_mi(b, _ccyl(s * 0.22, 1.6), _cmat(cans[(k + rng.randi()) % 4], 0.2, 0.6), p)
+			_mi(b, _ccyl(s * 0.22, 1.6), _cmat(cans[rng.randi() % 4], 0.2, 0.6), Vector3(0, 2.4, 0))
+		_:  # 달걀판 탑 (포장된 달걀은 꺼낼 수 없다)
+			h = 2.1
+			var carton := _cmat(Color(0.84, 0.76, 0.62), 0.9)
+			var egg := _cmat(Color(0.99, 0.95, 0.88), 0.35)
+			_mi(b, _cbox(Vector3(s, 1.6, s)), _cmat(Color(0.75, 0.62, 0.45), 0.9), Vector3(0, 0.8, 0))
+			_mi(b, _cbox(Vector3(s, 0.3, s)), carton, Vector3(0, 1.75, 0))
+			for k in 4:
+				var p := Vector3((k % 2 - 0.5) * s * 0.5, 2.0, (k / 2 - 0.5) * s * 0.5)
+				_mi(b, _csph(0.32), egg, p, Vector3.ZERO, Vector3(1, 1.25, 1))
+	h = maxf(h, 2.0)
+	# 미로 소품은 수백 개라 멀리 있는 것은 그리지 않는다 (카메라 기준 55 이상)
+	for c in b.get_children():
+		if c is MeshInstance3D:
+			var mi := c as MeshInstance3D
+			mi.visibility_range_end = 55.0
+			mi.visibility_range_end_margin = 6.0
+			mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
+	_box_col(b, Vector3(cell, h, cell), Vector3(0, h * 0.5, 0))
+	lv.record_map(Rect2(center.x - cell * 0.5, center.z - cell * 0.5, cell, cell), h)
+	return b
